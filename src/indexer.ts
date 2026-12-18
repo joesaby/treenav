@@ -21,6 +21,8 @@ import type {
   CollectionConfig,
 } from "./types";
 import { indexCodeCollection } from "./code-indexer";
+import { readText, hashContent, globScan, excludeMatcher, log } from "./runtime";
+export { excludeMatcher } from "./runtime";
 
 // ── State machine for tracking parse position ────────────────────────
 
@@ -109,7 +111,7 @@ const hasBunMarkdown = typeof Bun !== "undefined" &&
   typeof (Bun as any).markdown?.render === "function";
 
 if (!hasBunMarkdown) {
-  console.log("[treenav] Using regex parser (Bun.markdown requires Bun 1.3.8+)");
+  log("[treenav] Using regex parser (Bun.markdown requires Bun 1.3.8+)");
 }
 
 // ── Core: Build tree from markdown ───────────────────────────────────
@@ -121,6 +123,12 @@ export function buildTree(markdown: string, doc_id: string): TreeNode[] {
 
   const state = createParseState(doc_id);
   const lines = markdown.split("\n");
+
+  const codeBlock = (code: string, meta?: { language?: string; lang?: string }) => {
+    const lang = meta?.language || meta?.lang || "";
+    state.content_buffer.push(`[code:${lang}] ${code}`);
+    return `<pre><code>${code}</code></pre>`;
+  };
 
   try {
     (Bun as any).markdown.render(markdown, {
@@ -170,11 +178,10 @@ export function buildTree(markdown: string, doc_id: string): TreeNode[] {
         return `<p>${children}</p>`;
       },
 
-      code_block: (code: string, { language }: { language?: string }) => {
-        const lang = language || "";
-        state.content_buffer.push(`[code:${lang}] ${code}`);
-        return `<pre><code>${code}</code></pre>`;
-      },
+      // NOTE: Bun.markdown calls `code`, not `code_block`, so fenced code
+      // never reaches BM25 today. Registering `code` changes ranking and
+      // fails the search-quality baselines; fix with a re-tune.
+      code_block: codeBlock,
 
       list: (children: string, { ordered }: { ordered: boolean }) => {
         state.content_buffer.push(stripHtml(children));
@@ -307,9 +314,14 @@ interface Frontmatter {
 function extractFrontmatter(markdown: string): {
   frontmatter: Frontmatter;
   body: string;
+  /** Lines before the body (the frontmatter block), so tree line numbers
+   *  can be reported against the file rather than the body. */
+  bodyLineOffset: number;
 } {
-  const fmMatch = markdown.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
-  if (!fmMatch) return { frontmatter: {}, body: markdown };
+  const fmMatch = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  if (!fmMatch) return { frontmatter: {}, body: markdown, bodyLineOffset: 0 };
+  const bodyLineOffset =
+    markdown.slice(0, markdown.length - fmMatch[2].length).split("\n").length - 1;
 
   const fm: Frontmatter = {};
   const fmLines = fmMatch[1].split("\n");
@@ -328,8 +340,56 @@ function extractFrontmatter(markdown: string): {
     }
   }
 
-  return { frontmatter: fm, body: fmMatch[2] };
+  return { frontmatter: fm, body: fmMatch[2], bodyLineOffset };
 }
+
+// ── MDX → markdown (line-preserving) ────────────────────────────────
+//
+// MDX pages carry ESM import/export statements and JSX component tags.
+// Left in, a line like `<Aside type="note">` opens a CommonMark HTML
+// block that swallows the prose under it, and `import` lines pollute
+// the BM25 index. Blank those lines (never delete them) so heading line
+// numbers still match the file. Fenced code blocks are left untouched.
+
+const MDX_TAG_LINE = /^\s*<\/?[A-Z][\w.]*(\s[^<>]*)?\/?>\s*$/;
+const MDX_COMMENT_LINE = /^\s*\{\/\*[\s\S]*\*\/\}\s*$/;
+const MDX_ESM_START = /^(import|export)\s/;
+const MDX_ESM_END = /(from\s+['"][^'"]+['"]|^\s*import\s+['"][^'"]+['"])\s*;?\s*$|;\s*$/;
+
+export function stripMdxSyntax(body: string): string {
+  const lines = body.split("\n");
+  let fence: string | null = null;
+  let inEsm = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      continue;
+    }
+    if (inEsm) {
+      // An MDX ESM block ends at its statement terminator or, as in the
+      // MDX grammar, at the next blank line.
+      if (line.trim() === "" || MDX_ESM_END.test(line)) inEsm = false;
+      lines[i] = "";
+      continue;
+    }
+    if (MDX_ESM_START.test(line)) {
+      inEsm = !MDX_ESM_END.test(line);
+      lines[i] = "";
+      continue;
+    }
+    if (MDX_TAG_LINE.test(line) || MDX_COMMENT_LINE.test(line)) lines[i] = "";
+  }
+  return lines.join("\n");
+}
+
+const MARKDOWN_EXT = /\.mdx?$/i;
 
 // ── Extract facets from frontmatter (Pagefind data-pagefind-filter) ──
 //
@@ -434,7 +494,7 @@ function improveGenericTitle(title: string, relPath: string): string {
   if (!GENERIC_TITLES.has(title.toLowerCase())) return title;
 
   // Extract parent directory name as context
-  const parts = relPath.replace(/\.md$/i, "").split("/").filter(Boolean);
+  const parts = relPath.replace(MARKDOWN_EXT, "").split("/").filter(Boolean);
   if (parts.length < 2) return title;
 
   // Use the immediate parent directory
@@ -452,8 +512,7 @@ function improveGenericTitle(title: string, relPath: string): string {
 // for incremental re-indexing: skip files whose hash hasn't changed.
 
 function computeContentHash(content: string): string {
-  // Bun.hash returns a bigint; convert to hex string
-  return Bun.hash(content).toString(16);
+  return hashContent(content);
 }
 
 // ── Cross-reference extraction ──────────────────────────────────────
@@ -567,12 +626,37 @@ export async function indexFile(
   docsRoot: string,
   collectionName: string = "docs"
 ): Promise<IndexedDocument> {
-  const raw = await Bun.file(filePath).text();
+  // CRLF → LF: the regex parser and frontmatter reader match `(.+)$`, and
+  // `.` never matches "\r", so CRLF pages indexed as empty. Line count
+  // is unchanged, so line numbers still match the file.
+  const raw = (await readText(filePath)).replace(/\r\n?/g, "\n");
   const relPath = relative(docsRoot, filePath);
-  const doc_id = `${collectionName}:${relPath.replace(/\.md$/i, "").replace(/[/\\]/g, ":")}`;
+  const doc_id = `${collectionName}:${relPath.replace(MARKDOWN_EXT, "").replace(/[/\\]/g, ":")}`;
 
-  const { frontmatter, body } = extractFrontmatter(raw);
+  const extracted = extractFrontmatter(raw);
+  const { frontmatter, bodyLineOffset } = extracted;
+  const body = /\.mdx$/i.test(filePath) ? stripMdxSyntax(extracted.body) : extracted.body;
   const tree = buildTree(body, doc_id);
+
+  // Raw section lines for grep: the rendered `content` drops blank lines
+  // and reflows blocks, so grep line numbers taken from it drift. Slice
+  // while line numbers are still body-relative.
+  const bodyLines = body.split("\n");
+  for (const node of tree) {
+    if (node.line_start <= 0 || node.line_end <= 0) continue;
+    const from = node.level === 0 ? node.line_start - 1 : node.line_start;
+    node.source = bodyLines.slice(from, node.line_end).join("\n");
+  }
+
+  // buildTree numbers lines from the start of the body; report them
+  // against the file so line_start/line_end (and grep line_no) point at
+  // the right line when the page has frontmatter.
+  if (bodyLineOffset > 0) {
+    for (const node of tree) {
+      if (node.line_start > 0) node.line_start += bodyLineOffset;
+      if (node.line_end > 0) node.line_end += bodyLineOffset;
+    }
+  }
 
   // Content hash for incremental re-indexing (Pagefind-inspired)
   const content_hash = computeContentHash(raw);
@@ -643,27 +727,27 @@ export async function indexCollection(
 ): Promise<IndexedDocument[]> {
   const { root, name, glob_pattern, glob_patterns } = collection;
   const patterns = glob_patterns || [glob_pattern || "**/*.md"];
+  const isExcluded = excludeMatcher(collection.exclude_patterns);
 
   const files: string[] = [];
   const seen = new Set<string>();
 
   for (const pattern of patterns) {
-    const glob = new Bun.Glob(pattern);
-    for await (const entry of glob.scan({ cwd: root, absolute: true })) {
-      if (!seen.has(entry)) {
-        seen.add(entry);
-        files.push(entry);
-      }
+    for await (const entry of globScan(pattern, root)) {
+      if (seen.has(entry)) continue;
+      seen.add(entry);
+      if (isExcluded(relative(root, entry))) continue;
+      files.push(entry);
     }
   }
 
-  const mdCount = files.filter(f => f.endsWith(".md")).length;
+  const mdCount = files.filter(f => MARKDOWN_EXT.test(f)).length;
   const csvCount = files.filter(f => f.endsWith(".csv")).length;
   const jsonlCount = files.filter(f => f.endsWith(".jsonl")).length;
   const parts = [`${mdCount} md`];
   if (csvCount > 0) parts.push(`${csvCount} csv`);
   if (jsonlCount > 0) parts.push(`${jsonlCount} jsonl`);
-  console.log(`[${name}] Found ${files.length} files (${parts.join(", ")}) in ${root}`);
+  log(`[${name}] Found ${files.length} files (${parts.join(", ")}) in ${root}`);
 
   const BATCH_SIZE = 50;
   const results: IndexedDocument[] = [];
@@ -678,7 +762,7 @@ export async function indexCollection(
         else if (ext === ".jsonl") indexFn = indexJsonlFile;
         else indexFn = indexFile;
         return indexFn(f, root, name).catch((err) => {
-          console.warn(`Failed to index ${f}: ${err.message}`);
+          log(`Failed to index ${f}: ${err.message}`);
           return null;
         });
       })
@@ -686,11 +770,11 @@ export async function indexCollection(
     results.push(...(indexed.filter(Boolean) as IndexedDocument[]));
 
     if (i + BATCH_SIZE < files.length) {
-      console.log(`  [${name}] Indexed ${results.length}/${files.length}...`);
+      log(`  [${name}] Indexed ${results.length}/${files.length}...`);
     }
   }
 
-  console.log(`[${name}] Complete: ${results.length} documents indexed`);
+  log(`[${name}] Complete: ${results.length} documents indexed`);
   return results;
 }
 
@@ -718,7 +802,7 @@ export async function indexAllCollections(
 
   const mdCount = config.collections.length;
   const codeCount = config.code_collections?.length || 0;
-  console.log(`Total: ${allDocs.length} documents across ${mdCount} doc + ${codeCount} code collection(s)`);
+  log(`Total: ${allDocs.length} documents across ${mdCount} doc + ${codeCount} code collection(s)`);
   return allDocs;
 }
 
@@ -846,7 +930,7 @@ export async function indexCsvFile(
   docsRoot: string,
   collectionName: string = "docs"
 ): Promise<IndexedDocument> {
-  const raw = await Bun.file(filePath).text();
+  const raw = await readText(filePath);
   const relPath = relative(docsRoot, filePath);
   const doc_id = `${collectionName}:${relPath.replace(/\.(csv|jsonl)$/i, "").replace(/[/\\]/g, ":")}`;
 
@@ -1006,7 +1090,7 @@ export async function indexJsonlFile(
   docsRoot: string,
   collectionName: string = "docs"
 ): Promise<IndexedDocument> {
-  const raw = await Bun.file(filePath).text();
+  const raw = await readText(filePath);
   const relPath = relative(docsRoot, filePath);
   const doc_id = `${collectionName}:${relPath.replace(/\.(csv|jsonl)$/i, "").replace(/[/\\]/g, ":")}`;
 

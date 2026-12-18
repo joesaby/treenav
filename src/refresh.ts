@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
 import type { IndexConfig } from "./types";
 import type { DocumentStore } from "./store";
 import { indexAllCollections } from "./indexer";
+import { readJson } from "./runtime";
 
 export interface RefreshSummary {
   /** Documents in the index after the refresh. */
@@ -69,7 +70,7 @@ export async function refreshStore(
     // that load() just re-merged.
     if (options.glossary_path && existsSync(options.glossary_path)) {
       try {
-        const glossaryData = await Bun.file(options.glossary_path).json();
+        const glossaryData = await readJson(options.glossary_path);
         store.loadGlossary(glossaryData);
       } catch {
         // Mirror startup behavior: a bad glossary file is non-fatal.

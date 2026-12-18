@@ -36,6 +36,7 @@ import { parseJava, JAVA_EXTENSIONS } from "./parsers/java";
 import { parseGo, GO_EXTENSIONS } from "./parsers/go";
 import { parseRust, RUST_EXTENSIONS } from "./parsers/rust";
 import { parseGeneric, GENERIC_EXTENSIONS } from "./parsers/generic";
+import { readText, hashContent, globScan, excludeMatcher, log } from "./runtime";
 
 // ── Code symbol intermediate representation ──────────────────────────
 
@@ -226,7 +227,7 @@ export async function indexCodeFile(
   docsRoot: string,
   collectionName: string = "code",
 ): Promise<IndexedDocument> {
-  const raw = await Bun.file(filePath).text();
+  const raw = await readText(filePath);
   const relPath = relative(docsRoot, filePath);
   const ext = extname(filePath).toLowerCase();
   const language = detectLanguage(filePath);
@@ -259,7 +260,7 @@ export async function indexCodeFile(
   }
 
   // Content hash for incremental re-indexing
-  const content_hash = Bun.hash(raw).toString(16);
+  const content_hash = hashContent(raw);
 
   // Collect unique symbol kinds for the symbol_kind facet
   const symbolKinds = [...new Set(symbols.map((s) => s.kind).filter((k) => k !== "import"))];
@@ -314,21 +315,22 @@ export async function indexCodeCollection(
   const { root, name, glob_pattern } = collection;
   const pattern = glob_pattern || CODE_GLOB;
 
-  const glob = new Bun.Glob(pattern);
+  const isExcluded = excludeMatcher(collection.exclude_patterns);
   const files: string[] = [];
 
-  for await (const entry of glob.scan({ cwd: root, absolute: true })) {
+  for await (const entry of globScan(pattern, root)) {
     // Only include files the code indexer can handle
     if (!isCodeFile(entry)) continue;
     // Hard-exclude build outputs, vendored deps, and VCS state. This is
     // index-time enforcement; user-supplied globs cannot opt out.
     if (isInExcludedDir(relative(root, entry))) continue;
+    if (isExcluded(relative(root, entry))) continue;
     files.push(entry);
   }
 
   if (files.length === 0) return [];
 
-  console.log(`[${name}] Found ${files.length} code files in ${root}`);
+  log(`[${name}] Found ${files.length} code files in ${root}`);
 
   const BATCH_SIZE = 50;
   const results: IndexedDocument[] = [];
@@ -338,7 +340,7 @@ export async function indexCodeCollection(
     const indexed = await Promise.all(
       batch.map((f) =>
         indexCodeFile(f, root, name).catch((err) => {
-          console.warn(`Failed to index code file ${f}: ${err.message}`);
+          log(`Failed to index code file ${f}: ${err.message}`);
           return null;
         }),
       ),
@@ -346,11 +348,11 @@ export async function indexCodeCollection(
     results.push(...(indexed.filter(Boolean) as IndexedDocument[]));
 
     if (i + BATCH_SIZE < files.length) {
-      console.log(`  [${name}] Indexed ${results.length}/${files.length} code files...`);
+      log(`  [${name}] Indexed ${results.length}/${files.length} code files...`);
     }
   }
 
-  console.log(`[${name}] Complete: ${results.length} code files indexed`);
+  log(`[${name}] Complete: ${results.length} code files indexed`);
   return results;
 }
 
