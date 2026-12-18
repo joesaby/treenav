@@ -115,6 +115,8 @@ cd treenav
 bun install
 DOCS_ROOT=./docs CODE_ROOT=./src bun run serve       # stdio
 DOCS_ROOT=./docs bun run serve:http                  # HTTP (port 3100)
+
+HTTP mode binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to expose it, and set `MCP_AUTH_TOKEN` to require `Authorization: Bearer <token>` on `/mcp`. Browser requests with an `Origin` header are rejected unless listed in `MCP_ALLOWED_ORIGINS` (comma-separated). Request bodies are capped at 1 MiB (`MCP_MAX_BODY_BYTES`).
 ```
 
 ## MCP Tools

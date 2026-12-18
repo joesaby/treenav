@@ -17,13 +17,31 @@ import { DEFAULT_CODE_NOISE_PATTERNS } from "./types";
 import { refreshStore } from "./refresh";
 import { registerTools } from "./tools";
 import { registerPrompts } from "./prompts";
+import {
+  checkMcpRequest,
+  guardOptionsFromEnv,
+  isLoopbackHost,
+  resolveHost,
+  resolveMaxBodyBytes,
+} from "./http-security";
 
 const { config, roots_label, glossary_path, code_root, code_collection_name } =
   buildConfigFromEnv();
 
 const PORT = parseInt(process.env.PORT || "3100");
+// Loopback by default; set HOST=0.0.0.0 to expose the server (and set
+// MCP_AUTH_TOKEN when you do).
+const HOST = resolveHost(process.env);
+const guard = guardOptionsFromEnv(process.env);
+
 
 const store = new DocumentStore();
+
+if (!isLoopbackHost(HOST) && !guard.authToken) {
+  console.warn(
+    `Warning: listening on ${HOST} without MCP_AUTH_TOKEN; anyone who can reach this port can query the index.`
+  );
+}
 
 async function main() {
   console.log(`Indexing from ${roots_label}...`);
@@ -58,6 +76,8 @@ async function main() {
 
   Bun.serve({
     port: PORT,
+    hostname: HOST,
+    maxRequestBodySize: resolveMaxBodyBytes(process.env),
     async fetch(req) {
       const url = new URL(req.url);
 
@@ -69,21 +89,29 @@ async function main() {
       }
 
       if (url.pathname === "/mcp") {
-        const server = createMcpServer(store);
-        const transport = new WebStandardStreamableHTTPServerTransport({
-          sessionIdGenerator: undefined,
-        });
+        const rejected = checkMcpRequest(req, guard);
+        if (rejected) return rejected;
+        try {
+          const server = createMcpServer(store);
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+          });
 
-        await server.connect(transport);
-        return transport.handleRequest(req);
+          await server.connect(transport);
+          return await transport.handleRequest(req);
+        } catch (err: any) {
+          // Log details server-side; do not leak internals to the client.
+          console.error(`MCP request failed: ${err?.message ?? err}`);
+          return new Response("Internal Server Error", { status: 500 });
+        }
       }
 
       return new Response("Not Found", { status: 404 });
     },
   });
 
-  console.log(`MCP HTTP server running on http://localhost:${PORT}/mcp`);
-  console.log(`Health check: http://localhost:${PORT}/health`);
+  console.log(`MCP HTTP server running on http://${HOST}:${PORT}/mcp`);
+  console.log(`Health check: http://${HOST}:${PORT}/health`);
 }
 
 /** Factory: creates a configured MCP server instance with all tools */
