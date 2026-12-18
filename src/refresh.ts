@@ -70,7 +70,7 @@ export async function refreshStore(
     // that load() just re-merged.
     if (options.glossary_path && existsSync(options.glossary_path)) {
       try {
-        const glossaryData = await readJson(options.glossary_path);
+        const glossaryData = await readJson<Record<string, string[]>>(options.glossary_path);
         store.loadGlossary(glossaryData);
       } catch {
         // Mirror startup behavior: a bad glossary file is non-fatal.
