@@ -28,6 +28,7 @@ import type {
   NoisePattern,
 } from "./types";
 import { DEFAULT_RANKING } from "./types";
+import { globMatcher, log } from "./runtime";
 import { extractGlossaryEntries } from "./indexer";
 
 export class DocumentStore {
@@ -107,7 +108,7 @@ export class DocumentStore {
     this.buildRefMap();
     this.buildRowIndex();
 
-    console.log(
+    log(
       `Store loaded: ${this.docs.size} docs, ${this.totalNodes} nodes, ` +
         `${this.index.size} terms, ${this.filters.size} facet keys, ` +
         `${this.glossary.size} glossary mappings, ` +
@@ -225,7 +226,7 @@ export class DocumentStore {
       }
     }
     if (this.glossary.size > 0) {
-      console.log(`Glossary loaded: ${Object.keys(entries).length} entries → ${this.glossary.size} expansion mappings`);
+      log(`Glossary loaded: ${Object.keys(entries).length} entries → ${this.glossary.size} expansion mappings`);
     }
   }
 
@@ -1019,6 +1020,8 @@ export class DocumentStore {
         node_id: entry.node_id,
         node_title: node.title,
         level: node.level,
+        line_start: node.line_start,
+        line_end: node.line_end,
         snippet,
         score: entry.score,
         match_positions: entry.positions.sort((a, b) => a - b),
@@ -1227,7 +1230,7 @@ export class DocumentStore {
     }
 
     if (added > 0) {
-      console.log(`Auto-glossary: extracted ${added} entries from content`);
+      log(`Auto-glossary: extracted ${added} entries from content`);
     }
   }
 
@@ -1250,7 +1253,7 @@ export class DocumentStore {
       }
     }
     if (this.rowIndex.size > 0) {
-      console.log(`Row index: ${this.rowIndex.size} keys from structured data`);
+      log(`Row index: ${this.rowIndex.size} keys from structured data`);
     }
   }
 
@@ -1286,7 +1289,7 @@ export class DocumentStore {
     const deadline = Date.now() + timeBudget;
 
     const re = compileGrepRegex(opts);
-    const globMatcher = opts.path_glob ? new Bun.Glob(opts.path_glob) : null;
+    const pathMatches = opts.path_glob ? globMatcher(opts.path_glob) : null;
     const filterWhitelist = opts.filters && Object.keys(opts.filters).length > 0
       ? this.resolveFilters(opts.filters)
       : null;
@@ -1302,13 +1305,19 @@ export class DocumentStore {
     outer: for (const doc of this.docs.values()) {
       if (opts.doc_id && doc.meta.doc_id !== opts.doc_id) continue;
       if (filterWhitelist && !filterWhitelist.has(doc.meta.doc_id)) continue;
-      if (globMatcher && !globMatcher.match(doc.meta.file_path)) continue;
+      if (pathMatches && !pathMatches(doc.meta.file_path)) continue;
       docsScanned++;
 
       for (const node of doc.tree) {
         nodesScanned++;
-        if (!node.content) continue;
-        const lines = node.content.split("\n");
+        const text = node.source ?? node.content;
+        if (!text) continue;
+        const lines = text.split("\n");
+        // Markdown nodes carry raw source lines starting after the heading
+        // (at line_start for a level-0 root); other nodes keep the old rule.
+        const firstLine = node.source !== undefined && node.level === 0
+          ? node.line_start
+          : node.line_start + 1;
 
         for (let i = 0; i < lines.length; i++) {
           if (++linesSinceCheck >= CLOCK_CHECK_EVERY) {
@@ -1326,8 +1335,7 @@ export class DocumentStore {
             file_path: doc.meta.file_path,
             node_id: node.node_id,
             node_title: node.title,
-            // node.line_start is the heading line; content begins on the next
-            line_no: node.line_start + 1 + i,
+            line_no: firstLine + i,
             line: lines[i],
             context_before: lines.slice(Math.max(0, i - context), i),
             context_after: lines.slice(i + 1, i + 1 + context),

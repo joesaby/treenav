@@ -30,6 +30,13 @@ export interface TreeNode {
   line_start: number;
   line_end: number;
   /**
+   * Markdown nodes: the raw file lines under the heading (line_start + 1
+   * through line_end; from line_start for a level-0 document root). grep
+   * scans this so line numbers match the file; `content` stays the
+   * rendered text BM25 indexes.
+   */
+  source?: string;
+  /**
    * For code-indexed nodes: the symbol kind (class, function, interface, ...).
    * Undefined for markdown nodes. Consumed by the scorer for definition boost
    * and by find_symbol for kind filtering.
@@ -155,6 +162,9 @@ export interface SearchResult {
   node_id: string;
   node_title: string;
   level: number;
+  /** File line range of the matched section (1-based; frontmatter counted). */
+  line_start: number;
+  line_end: number;
   snippet: string; // best region chosen by density (Pagefind excerpt algorithm)
   score: number; // BM25 relevance score (× collection weight)
   match_positions: number[]; // word positions of all matches in node
@@ -391,6 +401,9 @@ export interface CollectionConfig {
   weight: number; // multiplied into BM25 scores. Pagefind's indexWeight equivalent.
   glob_pattern?: string;
   glob_patterns?: string[];
+  /** Globs (root-relative) of files to leave out of the index, applied
+   *  after glob_pattern(s). E.g. ["_state/**", "**/drafts/**"]. */
+  exclude_patterns?: string[];
   /** Score-time penalty patterns applied to docs in this collection.
    *  Each pattern is a regex string matched against `meta.file_path`; when
    *  multiple patterns match a doc, the lowest penalty wins (penalties do

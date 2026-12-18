@@ -77,6 +77,10 @@ export function collectionWeights(config: IndexConfig): Record<string, number> {
   return weights;
 }
 
+function splitList(spec: string | undefined): string[] {
+  return (spec ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+}
+
 export function buildConfigFromEnv(
   env: Record<string, string | undefined> = process.env
 ): ResolvedServerConfig {
@@ -105,6 +109,15 @@ export function buildConfigFromEnv(
     }
   }
 
+  // Exclude globs: DOCS_EXCLUDE=_state/**,**/drafts/**
+  // Applies to every docs collection, after DOCS_GLOB.
+  const docsExclude = splitList(env.DOCS_EXCLUDE);
+  if (docsExclude.length > 0) {
+    for (const collection of config.collections) {
+      collection.exclude_patterns = docsExclude;
+    }
+  }
+
   // Code collection: set CODE_ROOT to enable AST-based code indexing.
   const code_root = env.CODE_ROOT;
   const code_collection_name = env.CODE_COLLECTION || "code";
@@ -115,6 +128,7 @@ export function buildConfigFromEnv(
         root: code_root,
         weight: parseFloat(env.CODE_WEIGHT || "1.0"),
         glob_pattern: env.CODE_GLOB,
+        exclude_patterns: splitList(env.CODE_EXCLUDE),
       },
     ];
   }
