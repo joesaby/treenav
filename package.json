@@ -83,16 +83,16 @@
     "pack:lib": "bun run build:lib && node scripts/pack-lib.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.26.0",
-    "zod": "^3.25.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@semantic-release/commit-analyzer": "^13.0.1",
     "@semantic-release/exec": "^7.1.0",
-    "@semantic-release/github": "^12.0.6",
-    "@semantic-release/release-notes-generator": "^14.1.0",
+    "@semantic-release/github": "^12.0.11",
+    "@semantic-release/release-notes-generator": "^14.1.1",
     "@types/bun": "latest",
-    "semantic-release": "^25.0.3"
+    "semantic-release": "^25.0.9"
   },
   "exports": {
     ".": {
@@ -102,5 +102,8 @@
       "default": "./dist/lib.js"
     },
     "./package.json": "./package.json"
+  },
+  "overrides": {
+    "zod": "^3.25.76"
   }
 }
