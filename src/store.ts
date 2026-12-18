@@ -495,6 +495,16 @@ export class DocumentStore {
   //
   // Extended with weight multipliers and co-occurrence bonuses.
 
+  /** Scale (0, 1] for the co-occurrence bonuses: 1 up to
+   *  bonus_length_ratio × avg section length, then ratio×avg / length. */
+  private bonusLengthScale(nodeKey: string): number {
+    const ratio = this.ranking.bonus_length_ratio;
+    if (!(ratio > 0) || this.avgNodeLength <= 0) return 1;
+    const tokens = this.nodeStats.get(nodeKey)?.total_tokens ?? 0;
+    const cap = ratio * this.avgNodeLength;
+    return tokens > cap ? cap / tokens : 1;
+  }
+
   private computeBM25(
     term: string,
     posting: Posting,
@@ -870,8 +880,15 @@ export class DocumentStore {
     for (const [nodeKey, entry] of nodeScores) {
       const matchCount = entry.matchedTerms.size;
 
+      // The co-occurrence bonuses are flat lifts on the RRF scale, so a
+      // very long section (a big table, a slide-OCR dump) that mentions
+      // every query term somewhere collected them on every query and
+      // outranked focused sections. Damp them past
+      // bonus_length_ratio × the average section length.
+      const bonusScale = this.bonusLengthScale(nodeKey);
+
       if (matchCount > 1) {
-        entry.score += (matchCount - 1) * this.ranking.term_proximity_bonus;
+        entry.score += (matchCount - 1) * this.ranking.term_proximity_bonus * bonusScale;
       }
 
       // full_coverage uses exactTerms (precision) — subtoken matches are
@@ -881,7 +898,7 @@ export class DocumentStore {
         entry.exactTerms.size === uniqueTerms.length &&
         uniqueTerms.length > 1
       ) {
-        entry.score += this.ranking.full_coverage_bonus;
+        entry.score += this.ranking.full_coverage_bonus * bonusScale;
       }
 
       // Apply definition boost: when a query term exactly matches a code

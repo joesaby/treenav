@@ -350,6 +350,12 @@ export interface RankingParams {
    *  density caps at 1.0, so the bonus caps at 0.005 — about 10% of RRF max
    *  in a three-signal pipeline. */
   window_density_bonus: number;
+  /** Damp term_proximity_bonus and full_coverage_bonus on sections longer
+   *  than this multiple of the average section length: the bonus is
+   *  scaled by (ratio × avg) / length. Stops a long table or OCR dump that
+   *  mentions every query term from collecting flat lifts on every query.
+   *  0 disables. */
+  bonus_length_ratio: number;
 }
 
 export const DEFAULT_RANKING: RankingParams = {
@@ -378,6 +384,11 @@ export const DEFAULT_RANKING: RankingParams = {
   symbol_query_subtoken_dampener: 0.5,
   symbol_query_exact_boost: 1.3,
   window_density_bonus: 0.005,
+  // 4 is the smallest ratio that keeps every search-quality baseline
+  // green (1-3 regress exact-match NDCG); on a 1.2k-page PF corpus it
+  // removed a table section that topped 6 of 8 natural queries and lifted
+  // known-item MRR 0.586 -> 0.605.
+  bonus_length_ratio: 4,
   // RRF fusion (Tier 3): k=60 is the standard literature default. Per-signal
   // weights default to {1.0, prefix_penalty, subtoken_weight} via the
   // resolution rules in store.ts so existing tuning of the legacy knobs
@@ -402,7 +413,7 @@ export interface CollectionConfig {
   glob_pattern?: string;
   glob_patterns?: string[];
   /** Globs (root-relative) of files to leave out of the index, applied
-   *  after glob_pattern(s). E.g. ["_state/**", "**/drafts/**"]. */
+   *  after glob_pattern(s), e.g. `_state/**` or `drafts/**` (any depth: prefix with a double star). */
   exclude_patterns?: string[];
   /** Score-time penalty patterns applied to docs in this collection.
    *  Each pattern is a regex string matched against `meta.file_path`; when
