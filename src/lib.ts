@@ -15,6 +15,7 @@
  */
 
 export { DocumentStore } from "./store";
+export type { DocumentStoreOptions } from "./store";
 export {
   indexFile,
   indexCollection,

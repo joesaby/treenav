@@ -31,8 +31,21 @@ import { DEFAULT_RANKING } from "./types";
 import { globMatcher, log } from "./runtime";
 import { extractGlossaryEntries } from "./indexer";
 
+export interface DocumentStoreOptions {
+  /** Extract acronym definitions such as "TLS (Transport Layer Security)"
+   *  from content into the glossary on load. Default true; also turned off
+   *  by TREENAV_AUTO_GLOSSARY=0. On corpora that define many unrelated
+   *  acronyms the expansions can add noise; measure before relying on it. */
+  autoGlossary?: boolean;
+}
+
 export class DocumentStore {
   private docs: Map<string, IndexedDocument> = new Map();
+  private readonly autoGlossary: boolean;
+
+  constructor(options: DocumentStoreOptions = {}) {
+    this.autoGlossary = options.autoGlossary ?? process.env.TREENAV_AUTO_GLOSSARY !== "0";
+  }
 
   // ── Positional inverted index (Pagefind-inspired) ───────────────
   // term → Posting[] (one entry per node the term appears in)
@@ -104,7 +117,7 @@ export class DocumentStore {
 
     this.buildIndex();
     this.buildFilterIndex();
-    this.buildAutoGlossary(documents);
+    if (this.autoGlossary) this.buildAutoGlossary(documents);
     this.buildRefMap();
     this.buildRowIndex();
 
