@@ -7,3 +7,4 @@ dist/
 memory/
 .worktrees/
 *.tgz
+dist-lib/

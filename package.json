@@ -79,7 +79,8 @@
     "test": "bun test",
     "build:lib": "bun build src/lib.ts --target=node --format=esm --outfile=dist/lib.js",
     "test:node": "bun run build:lib && node --test tests/node/*.test.mjs",
-    "prepack": "bun run build:lib"
+    "prepack": "bun run build:lib",
+    "pack:lib": "bun run build:lib && node scripts/pack-lib.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",

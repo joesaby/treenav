@@ -6,7 +6,7 @@
     [
       "@semantic-release/exec",
       {
-        "prepareCmd": "npm version ${nextRelease.version} --no-git-tag-version --allow-same-version && npm pack",
+        "prepareCmd": "npm version ${nextRelease.version} --no-git-tag-version --allow-same-version && npm pack && node scripts/pack-lib.mjs",
         "successCmd": "echo 'NEW_RELEASE_PUBLISHED=true' >> $GITHUB_ENV && echo 'NEW_RELEASE_VERSION=${nextRelease.version}' >> $GITHUB_ENV"
       }
     ],
@@ -14,7 +14,8 @@
       "@semantic-release/github",
       {
         "assets": [
-          { "path": "treenav-*.tgz", "label": "npm package (install with: npm install <this asset URL>)" }
+          { "path": "treenav-[0-9]*.tgz", "label": "npm package (install with: npm install <this asset URL>)" },
+          { "path": "treenav-lib-*.tgz", "label": "Node library only, no dependencies (npm install <this asset URL>)" }
         ]
       }
     ]
