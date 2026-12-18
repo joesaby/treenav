@@ -385,9 +385,8 @@ export const DEFAULT_RANKING: RankingParams = {
   symbol_query_exact_boost: 1.3,
   window_density_bonus: 0.005,
   // 4 is the smallest ratio that keeps every search-quality baseline
-  // green (1-3 regress exact-match NDCG); on a 1.2k-page PF corpus it
-  // removed a table section that topped 6 of 8 natural queries and lifted
-  // known-item MRR 0.586 -> 0.605.
+  // green (1-3 regress exact-match NDCG). On a large docs corpus it stopped
+  // one long table section from topping most natural-language queries.
   bonus_length_ratio: 4,
   // RRF fusion (Tier 3): k=60 is the standard literature default. Per-signal
   // weights default to {1.0, prefix_penalty, subtoken_weight} via the
